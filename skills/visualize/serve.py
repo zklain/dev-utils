@@ -26,6 +26,11 @@ const r=await fetch('/__mtime?p='+encodeURIComponent(location.pathname),{cache:'
 const m=await r.text();if(seen&&m!==seen)location.reload();seen=m}catch{}},800)})()</script>"""
 
 
+def hidden(path):
+    """True when any segment of a URL path is a dotfile, e.g. /.server.log."""
+    return any(part.startswith(".") for part in urllib.parse.unquote(path).split("/"))
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=ROOT, **kwargs)
@@ -44,18 +49,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def list_directory(self, path):
         self.send_error(404)
 
-    def do_GET(self):
-        # Only this machine's own URLs: a page on another site whose domain
-        # resolves to 127.0.0.1 (DNS rebinding) sends its own name as Host.
+    def allowed(self):
+        """Answer only this machine's own URLs, and never a dotfile; send the error otherwise."""
+        # A page on another site whose domain resolves to 127.0.0.1 (DNS
+        # rebinding) sends its own name as Host.
         if self.headers.get("Host") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
-            return self.send_error(403)
+            self.send_error(403)
+            return False
+        if hidden(urllib.parse.urlsplit(self.path).path):
+            self.send_error(404)
+            return False
+        return True
+
+    def do_HEAD(self):
+        if self.allowed():
+            super().do_HEAD()
+
+    def do_GET(self):
+        if not self.allowed():
+            return
         url = urllib.parse.urlsplit(self.path)
-        if any(part.startswith(".") for part in urllib.parse.unquote(url.path).split("/")):
-            return self.send_error(404)
         if url.path == "/__ping":
             return self.send_text(PING)
         if url.path == "/__mtime":
             page = urllib.parse.parse_qs(url.query).get("p", ["/"])[0]
+            if hidden(page):
+                return self.send_text(b"0")
             try:
                 mtime = str(os.stat(self.translate_path(page)).st_mtime_ns)
             except OSError:
