@@ -41,8 +41,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def list_directory(self, path):
+        self.send_error(404)
+
     def do_GET(self):
+        # Only this machine's own URLs: a page on another site whose domain
+        # resolves to 127.0.0.1 (DNS rebinding) sends its own name as Host.
+        if self.headers.get("Host") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
+            return self.send_error(403)
         url = urllib.parse.urlsplit(self.path)
+        if any(part.startswith(".") for part in urllib.parse.unquote(url.path).split("/")):
+            return self.send_error(404)
         if url.path == "/__ping":
             return self.send_text(PING)
         if url.path == "/__mtime":
