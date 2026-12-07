@@ -1,6 +1,6 @@
 # new-wt
 
-Create a git worktree for a branch and open it in a new [herdr](https://herdr.dev) tab: claude on the left, your editor (or anything else) on the right. It works in any repo.
+Create a git worktree for a branch and open it in a new [herdr](https://herdr.dev) or Rex tab, whichever you run it in: claude on the left, your editor (or anything else) on the right. It works in any repo.
 
 ```sh
 new wt feat/WEB-198-editable-nav-bar                          # tab and claude conversation named "WEB-198-editable-nav-bar"
@@ -34,7 +34,7 @@ For each shell, the installer:
 - adds `~/.local/bin` to `PATH` if a new terminal of that shell doesn't have it
 - sets up the `new wt` shortcut: links `shell/new.fish` for fish, sources `shell/new.sh` from zsh's or bash's startup file
 - asks what to open in the right-hand pane and what claude's first message should be
-- warns if a new terminal can't find something new-wt needs (git, jq, herdr, claude, pnpm)
+- warns if a new terminal can't find something new-wt needs (git, jq, herdr or Rex, claude, pnpm)
 
 It only adds what's missing, so it's safe to run again. Its changes to your shell's startup file sit between `# >>> new-wt >>>` and `# <<< new-wt <<<`, and each run rewrites them. If you move this folder, run the installer again and it points everything at the new place.
 
@@ -54,4 +54,8 @@ The installer saves your answers in `~/.config/new-wt/config`. Edit that file or
 2. Makes a new branch from `git config wt.base` if that is set, else `origin/dev` if it exists, else origin's default branch.
 3. Copies local-only files from the main checkout: `.claude/settings.local.json`, plus any ignored `.env`, `.env.*`, `.dev.vars` or `*.tfvars` files. It symlinks `.scratch`, `CLAUDE.local.md` and `docs/agents`. It never overwrites a file the worktree already has. The lists are at the top of `bin/new-wt`.
 4. Runs `pnpm install --frozen-lockfile` if the repo has a `pnpm-lock.yaml` and the worktree has no `node_modules` yet.
-5. When run inside herdr, opens a tab in the current workspace with claude on the left (named after the title) and `RIGHT_PANE` on the right.
+5. Opens a tab named after the title, with claude on the left (its conversation named after the title too) and `RIGHT_PANE` on the right. Both commands are typed into a shell, so the pane stays open when they exit.
+   - Inside herdr (`HERDR_ENV=1`), the tab goes in the current workspace.
+   - Inside Rex (`REX_BLOCK` set), the tab goes in the session holding the pane you ran it from.
+   - Inside both, as with herdr started from a Rex terminal, herdr wins: it's the one you're typing in.
+   - Inside neither, new-wt makes the worktree and says no tab was opened.

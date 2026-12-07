@@ -1,4 +1,4 @@
-function new --description "new wt <branch> [title] — git worktree + herdr tab (claude | nvim), see new-wt --help"
+function new --description "new wt <branch> [title] — git worktree + herdr or Rex tab (claude | nvim), see new-wt --help"
     if not set -q argv[1]
         echo "Usage: new wt <branch> [title]   (options: new-wt --help)" >&2
         return 1

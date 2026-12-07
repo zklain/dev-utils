@@ -202,13 +202,15 @@ for shell_name in $shells; do
   path=$(fresh_path)
   [ -n "$path" ] || continue
   missing=''
-  for c in git jq herdr claude pnpm "${RIGHT_PANE%% *}"; do
+  for c in git jq claude pnpm "${RIGHT_PANE%% *}"; do
     case $c in '' | shell | none) continue ;; esac
     (PATH=$path; command -v "$c" >/dev/null) || missing="$missing $c"
   done
+  # The tab opens in whichever of herdr and Rex new-wt runs in, so one is enough.
+  (PATH=$path; command -v herdr >/dev/null || command -v rex >/dev/null) || missing="$missing herdr-or-rex"
   if [ -n "$missing" ]; then
     warn "a new $shell_name terminal can't find:$missing"
-    warn "new-wt needs git and jq; herdr and claude for the tab; pnpm for pnpm projects."
+    warn "new-wt needs git and jq; herdr or Rex, and claude, for the tab; pnpm for pnpm projects."
   fi
 done
 
