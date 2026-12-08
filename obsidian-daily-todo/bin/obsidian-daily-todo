@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""obsidian-daily-todo — today's Obsidian daily note, with yesterday's open todos.
+
+  obsidian-daily-todo                create today's daily note (same as `new`)
+  obsidian-daily-todo new            create today's daily note, copying in every
+                                     open task from the latest earlier daily note
+  obsidian-daily-todo new --dry-run  print the note it would create, change nothing
+  obsidian-daily-todo cli ARGS...    run `obsidian ARGS...` against your vault,
+                                     starting Obsidian first if it isn't running
+
+`new` does nothing when today's note already has something in it, so it's safe
+to run as often as you like. It fills an empty note, e.g. one Obsidian made
+when you opened today's daily note before this ran.
+
+An open task is a checklist line whose box isn't [x], [-] or [>]. It's copied
+with the lines indented under it (sub-bullets, wrapped text). Blank lines
+between groups of tasks are kept; done tasks, headings and other text are not.
+
+The vault is the one in ~/.config/obsidian-daily-todo/config (vault=NAME), or
+OBSIDIAN_DAILY_TODO_VAULT. Daily notes must be named YYYY-MM-DD, Obsidian's default.
+"""
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+CONFIG = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+    "obsidian-daily-todo",
+    "config",
+)
+APP_CLI = "/Applications/Obsidian.app/Contents/MacOS/obsidian-cli"
+NOT_RUNNING = "unable to find Obsidian"
+DATE_NOTE = re.compile(r"\d{4}-\d{2}-\d{2}\.md")
+# "- [ ] text", "* [/] text", "1. [ ] text"; group 1 is the indent, group 2 the box.
+TASK = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s+\[(.)\]")
+CLOSED = {"x", "X", "-", ">"}
+
+
+def die(msg):
+    print(f"obsidian-daily-todo: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def vault_name():
+    name = os.environ.get("OBSIDIAN_DAILY_TODO_VAULT", "").strip()
+    if not name and os.path.isfile(CONFIG):
+        with open(CONFIG) as f:
+            for line in f:
+                key, _, value = line.partition("=")
+                if key.strip() == "vault":
+                    name = value.strip().strip("'\"")
+    if not name:
+        die(f"no vault set: run obsidian-daily-todo/install.sh, or put vault=NAME in {CONFIG}")
+    return name
+
+
+def obsidian_bin():
+    found = shutil.which("obsidian") or (APP_CLI if os.access(APP_CLI, os.X_OK) else None)
+    if not found:
+        die("can't find the obsidian command; turn on the CLI in Obsidian's settings (General → Command line interface)")
+    return found
+
+
+def run_cli(args, check=True):
+    """Run the Obsidian CLI against the vault, starting Obsidian if it's closed.
+
+    The CLI exits 0 even on failure, so its output is checked here (see failed).
+    """
+    cmd = [obsidian_bin(), f"vault={vault_name()}", *args]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if NOT_RUNNING in result.stdout + result.stderr:
+        start_obsidian()
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    out = result.stdout
+    if check and (result.returncode != 0 or failed(out)):
+        die(f"`obsidian {' '.join(args)}` failed: {(out + result.stderr).strip()}")
+    return out
+
+
+def failed(out):
+    """Whether CLI output is an error: most start "Error:", an unknown vault doesn't."""
+    return out.startswith("Error:") or out.strip() == "Vault not found."
+
+
+def start_obsidian():
+    subprocess.run(["open", "-g", "-a", "Obsidian"], check=False)
+    for _ in range(60):
+        time.sleep(1)
+        probe = subprocess.run([obsidian_bin(), "version"], capture_output=True, text=True)
+        if probe.returncode == 0 and NOT_RUNNING not in probe.stdout + probe.stderr:
+            time.sleep(2)  # let the vault finish loading
+            return
+    die("started Obsidian, but its CLI still can't reach it after 60 seconds")
+
+
+def open_tasks(text):
+    """The open tasks in a note, each with the lines indented under it.
+
+    A task nested under a closed one is copied too, moved out to the left margin.
+    """
+    out = []
+    parent = None  # leading whitespace of the task being copied
+    gap = False  # a blank line was skipped since the last copied line
+    for line in text.splitlines():
+        line = line.rstrip()
+        if not line:
+            gap = bool(out)
+            continue
+        indent = line[: len(line) - len(line.lstrip())]
+        if parent is not None and width(indent) > width(parent):
+            child = line[len(parent):] if line.startswith(parent) else line.lstrip()
+            out.extend([""] * gap + [child])
+            gap = False
+            continue
+        parent = None
+        m = TASK.match(line)
+        if m and m.group(2) not in CLOSED:
+            parent = m.group(1)
+            out.extend([""] * gap + [line[len(parent):]])
+            gap = False
+    return out
+
+
+def width(ws):
+    return len(ws.expandtabs(4))
+
+
+def write_note(path, content, exists):
+    # The CLI turns \n and \t in content= into a newline and a tab, with no way
+    # to escape them; such content goes through Obsidian's own API instead.
+    if "\\n" in content or "\\t" in content:
+        b64 = base64.b64encode(content.encode()).decode()
+        code = (
+            "(async () => {"
+            f" const path = {json.dumps(path)};"
+            f" const text = new TextDecoder().decode(Uint8Array.from(atob({json.dumps(b64)}), c => c.charCodeAt(0)));"
+            " const file = app.vault.getAbstractFileByPath(path);"
+            " if (file) await app.vault.modify(file, text); else await app.vault.create(path, text);"
+            " return 'ok'; })()"
+        )
+        run_cli(["eval", f"code={code}"])
+    else:
+        # Without overwrite, create on an existing path makes "name 1.md" instead.
+        run_cli(["create", f"path={path}", f"content={content}"] + (["overwrite"] if exists else []))
+
+
+def cmd_new(dry_run):
+    today = run_cli(["daily:path"]).strip()
+    folder, _, name = today.rpartition("/")
+    if not DATE_NOTE.fullmatch(name):
+        die(f"today's daily note is {today}; this needs daily notes named YYYY-MM-DD")
+
+    listing = run_cli(["files", f"folder={folder}"] if folder else ["files"]).splitlines()
+    notes = sorted(
+        p.rpartition("/")[2] for p in listing
+        if p.rpartition("/")[0] == folder and DATE_NOTE.fullmatch(p.rpartition("/")[2])
+    )
+    exists = name in notes
+    if exists and run_cli(["read", f"path={today}"]).strip():
+        print(f"{today} already exists; left it alone")
+        return
+
+    earlier = [n for n in notes if n < name]
+    source = f"{folder}/{earlier[-1]}" if folder and earlier else (earlier[-1] if earlier else None)
+    tasks = open_tasks(run_cli(["read", f"path={source}"])) if source else []
+    content = "\n".join(tasks) + "\n" if tasks else ""
+    count = sum(1 for t in tasks if TASK.match(t) and not t[0].isspace())
+    summary = f"{count} open task{'s' * (count != 1)} from {source}" if source else "no earlier daily note to copy from"
+
+    if dry_run:
+        print(f"would {'fill' if exists else 'create'} {today} with {summary}:\n")
+        print(content, end="")
+        return
+    write_note(today, content, exists)
+    print(f"{'filled' if exists else 'created'} {today} with {summary}")
+
+
+def main(argv):
+    if not argv or argv[0] == "new":
+        rest = argv[1:]
+        if any(a not in ("--dry-run", "-n") for a in rest):
+            die(f"unknown option {rest[0]} (see --help)")
+        cmd_new(dry_run=bool(rest))
+    elif argv[0] == "cli":
+        out = run_cli(argv[1:], check=False)
+        sys.stdout.write(out)
+        sys.exit(1 if failed(out) else 0)
+    elif argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+    else:
+        die(f"unknown command {argv[0]} (see --help)")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
